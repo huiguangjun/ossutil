@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -32,6 +32,7 @@ jobs:
       - name: Resolve install paths
         run: |
           set -eu
+          echo "platform: $(uname) $(uname -m)"
           if [ "$(uname)" = "Darwin" ]; then
             echo "BIN_DIR=/usr/local/bin" >> "$GITHUB_ENV"
           else
@@ -115,3 +116,63 @@ jobs:
           cat scripts/install.sh | sudo bash
           test -x "$BIN_DIR/ossutil"
           ossutil --version
+
+  install-32bit:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/386
+            image: i386/debian:stable-slim
+            arch_pattern: 'i?86'
+            alias: ossutil32
+          - platform: linux/arm/v7
+            image: arm32v7/debian:stable-slim
+            arch_pattern: 'armv[678]l'
+            alias: ossutil32
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Register qemu binfmt handlers
+        run: docker run --privileged --rm tonistiigi/binfmt --install all
+
+      - name: Install and verify on ${{ matrix.platform }}
+        env:
+          ALIAS_NAME: ${{ matrix.alias }}
+        run: |
+          set -eu
+          cat > ci-in-container.sh <<'EOS'
+          set -eu
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends curl unzip ca-certificates > /dev/null
+          echo "container uname: $(uname) $(uname -m)"
+          case "$(uname -m)" in
+            ARCH_PATTERN) ;;
+            *) echo "unexpected arch: $(uname -m)"; exit 1 ;;
+          esac
+          for pair in "install.sh version.txt" "install-test.sh version-test.txt"; do
+            set -- $pair
+            script=$1
+            vfile=$2
+            rm -f /usr/bin/ossutil "/usr/bin/$ALIAS_NAME"
+            bash "scripts/$script"
+            test -x /usr/bin/ossutil
+            test -x "/usr/bin/$ALIAS_NAME"
+            expected=$(curl -fsS "https://gosspublic.alicdn.com/ossutil/$vfile")
+            actual=$(ossutil --version | head -n 1)
+            echo "expected: $expected"
+            echo "actual:   $actual"
+            test "$actual" = "$expected"
+            set +e
+            bash "scripts/$script" > second.log 2>&1
+            rc=$?
+            set -e
+            cat second.log
+            test "$rc" -eq 3
+          done
+          EOS
+          sed -i "s|ARCH_PATTERN|${{ matrix.arch_pattern }}|" ci-in-container.sh
+          docker run --rm --platform "${{ matrix.platform }}" \
+            -e ALIAS_NAME -v "$PWD:/w" -w /w "${{ matrix.image }}" \
+            bash ci-in-container.sh
