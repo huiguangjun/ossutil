@@ -2,7 +2,7 @@ name: install-script
 
 on:
   push:
-    branches: [master]
+    branches: [master, update-script]
     paths:
       - 'scripts/install.sh'
       - 'scripts/install-test.sh'
