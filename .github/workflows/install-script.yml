@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -127,10 +127,12 @@ jobs:
             image: i386/debian:stable-slim
             arch_pattern: 'i?86'
             alias: ossutil32
+            net: host
           - platform: linux/arm/v7
             image: arm32v7/debian:stable-slim
             arch_pattern: 'armv[678]l'
             alias: ossutil32
+            net: bridge
     steps:
       - uses: actions/checkout@v4
 
@@ -144,9 +146,11 @@ jobs:
           set -eu
           cat > ci-in-container.sh <<'EOS'
           set -eu
+          echo "container uname: $(uname) $(uname -m)"
+          cat /etc/resolv.conf
+          getent hosts deb.debian.org || echo "getent failed"
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends curl unzip ca-certificates > /dev/null
-          echo "container uname: $(uname) $(uname -m)"
           case "$(uname -m)" in
             ARCH_PATTERN) ;;
             *) echo "unexpected arch: $(uname -m)"; exit 1 ;;
@@ -173,6 +177,6 @@ jobs:
           done
           EOS
           sed -i "s|ARCH_PATTERN|${{ matrix.arch_pattern }}|" ci-in-container.sh
-          docker run --rm --platform "${{ matrix.platform }}" \
+          docker run --rm --platform "${{ matrix.platform }}" --network "${{ matrix.net }}" \
             -e ALIAS_NAME -v "$PWD:/w" -w /w "${{ matrix.image }}" \
             bash ci-in-container.sh
