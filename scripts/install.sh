@@ -8,29 +8,29 @@
 # 4 - supported unzip tools are not availabale
 # 5 - sha256 verification failed, or the checksum list is unavailable
 
-set -eu
-
-base_url="https://gosspublic.alicdn.com/ossutil"
-version_url="${base_url}/version.txt"
+set -e
 
 #when adding a tool to the list make sure to also add its corresponding command further in the script
 unzip_tools_list=('unzip' '7z' 'busybox')
 
 usage() { echo "Usage: sudo -v ; curl https://gosspublic.alicdn.com/ossutil/install.sh | sudo bash" 1>&2; exit 1; }
 
+
 #create tmp directory and move to it with macOS compatibility fallback
 tmp_dir=$(mktemp -d 2>/dev/null || mktemp -d -t 'ossutil-install.XXXXXXXXXX')
-trap 'rm -rf "$tmp_dir"' EXIT
 cd "$tmp_dir"
 
+
 #make sure unzip tool is available and choose one to work with
-unzip_tool=""
-for tool in "${unzip_tools_list[@]}"; do
-    if hash "$tool" >/dev/null 2>&1; then
+set +e
+for tool in ${unzip_tools_list[*]}; do
+    trash=$(hash "$tool" 2>>errors)
+    if [ "$?" -eq 0 ]; then
         unzip_tool="$tool"
         break
     fi
-done
+done  
+set -e
 
 # exit if no unzip tools available
 if [ -z "$unzip_tool" ]; then
@@ -40,26 +40,14 @@ if [ -z "$unzip_tool" ]; then
 fi
 
 #check installed version of ossutil to determine if update is necessary
-current_version=$(curl -fsS "$version_url")
-installed_version=""
-if hash ossutil >/dev/null 2>&1; then
-    installed_version=$(ossutil --version 2>/dev/null | head -n 1 || true)
-fi
+version=$(ossutil --version 2>>errors | head -n 1)
+current_version=$(curl -fsS https://gosspublic.alicdn.com/ossutil/version.txt)
 
-if [ -n "$installed_version" ] && [ "$installed_version" = "$current_version" ]; then
-    printf "\nThe latest version of ossutil ${installed_version} is already installed.\n\n"
+if [ "$version" = "$current_version" ]; then
+    printf "\nThe latest version of ossutil ${version} is already installed.\n\n"
     exit 3
 fi
 
-#the version file holds "ossutil version: v<X.Y.Z>"; the release directory is keyed by <X.Y.Z>
-version_number=${current_version#ossutil version: v}
-if [ -z "$version_number" ] || [ "$version_number" = "$current_version" ]; then
-    printf '\nUnexpected content in %s: %s\n' "$version_url" "$current_version" >&2
-    exit 1
-fi
-case "$version_number" in
-    *[!0-9.]*) printf '\nMalformed version number: %s\n' "$version_number" >&2; exit 1 ;;
-esac
 
 #detect the platform
 cmd_suffix=""
@@ -103,53 +91,43 @@ case "$OS_type" in
     ;;
 esac
 
-#download from the versioned release directory: the checksum list covers the
-#versioned package names, and pinning the version also removes the mutable
-#"current" pointer and any silent downgrade
-pkg_name="ossutil-v${version_number}-${OS}-${OS_type}"
-ossutil_zip="${pkg_name}.zip"
-download_link="${base_url}/${version_number}/${ossutil_zip}"
-checksum_link="${base_url}/${version_number}/ossutil-v${version_number}-sha256sum.log"
+
+#download and unzip
+version_number=${current_version#ossutil version: v}
+download_link="https://gosspublic.alicdn.com/ossutil/${version_number}/ossutil-v${version_number}-${OS}-${OS_type}.zip"
+ossutil_zip="ossutil-v${version_number}-${OS}-${OS_type}.zip"
+checksum_link="https://gosspublic.alicdn.com/ossutil/${version_number}/ossutil-v${version_number}-sha256sum.log"
 
 curl -fsS -o "$ossutil_zip" "$download_link"
 if ! curl -fsS -o sha256sum.log "$checksum_link"; then
-    printf '\nChecksum list unavailable: %s\nAborting without installing.\n' "$checksum_link" >&2
+    printf '\nChecksum list unavailable: %s\n' "$checksum_link" >&2
     exit 5
 fi
 
 expected=""
 while read -r sum name || [ -n "$sum" ]; do
-    name=${name#\*}
-    if [ "$name" = "$ossutil_zip" ]; then
+    if [ "${name#\*}" = "$ossutil_zip" ]; then
         expected="$sum"
-        break
     fi
 done < sha256sum.log
 
 if [ -z "$expected" ]; then
-    printf '\nNo checksum entry for %s in %s\nAborting without installing.\n' "$ossutil_zip" "$checksum_link" >&2
+    printf '\nNo checksum entry for %s in %s\n' "$ossutil_zip" "$checksum_link" >&2
     exit 5
 fi
 
 if hash sha256sum >/dev/null 2>&1; then
     actual=$(sha256sum "$ossutil_zip")
-elif hash shasum >/dev/null 2>&1; then
-    actual=$(shasum -a 256 "$ossutil_zip")
-elif busybox sha256sum /dev/null >/dev/null 2>&1; then
-    actual=$(busybox sha256sum "$ossutil_zip")
 else
-    printf '\nNo sha256 tool available (sha256sum / shasum / busybox).\nAborting without installing.\n' >&2
-    exit 5
+    actual=$(shasum -a 256 "$ossutil_zip")
 fi
 actual=${actual%% *}
 
 if [ "$actual" != "$expected" ]; then
-    printf '\nChecksum mismatch for %s\nexpected: %s\nactual:   %s\nAborting without installing.\n' \
-        "$ossutil_zip" "$expected" "$actual" >&2
+    printf '\nChecksum mismatch for %s\nexpected: %s\nactual:   %s\n' "$ossutil_zip" "$expected" "$actual" >&2
     exit 5
 fi
 
-#unzip only after the archive has been verified
 unzip_dir="tmp_unzip_dir_for_ossutil"
 # there should be an entry in this switch for each element of unzip_tools_list
 case "$unzip_tool" in
@@ -165,7 +143,7 @@ case "$unzip_tool" in
     ;;
 esac
 
-cd "${unzip_dir}/${pkg_name}"
+cd "$unzip_dir/ossutil-v${version_number}-${OS}-${OS_type}"
 
 #mounting ossutil to environment
 
@@ -176,29 +154,26 @@ case "$OS" in
     chmod 755 /usr/bin/ossutil.new
     chown root:root /usr/bin/ossutil.new
     mv /usr/bin/ossutil.new /usr/bin/ossutil
-    ln -sf /usr/bin/ossutil "/usr/bin/ossutil${cmd_suffix}"
+    ln -sf /usr/bin/ossutil /usr/bin/ossutil${cmd_suffix}
     ;;
   'mac')
-    #stage under an unpredictable name so a writable /usr/local/bin cannot be
-    #used to swap the binary between copy and rename
-    mkdir -p "${binTgtDir}"
-    stage=$(mktemp "${binTgtDir}/.ossutil.XXXXXX")
-    cp ossutil "$stage"
-    chmod 0755 "$stage"
-    mv -f "$stage" "${binTgtDir}/ossutil"
-    stage=$(mktemp "${binTgtDir}/.ossutil.XXXXXX")
-    cp "ossutil${cmd_suffix}" "$stage"
-    chmod 0755 "$stage"
-    mv -f "$stage" "${binTgtDir}/ossutil${cmd_suffix}"
+    #binary
+    mkdir -m 0555 -p ${binTgtDir}
+    cp ossutil ${binTgtDir}/ossutil.new
+    cp ossutil${cmd_suffix} ${binTgtDir}/ossutil${cmd_suffix}.new
+    mv ${binTgtDir}/ossutil.new ${binTgtDir}/ossutil
+    mv ${binTgtDir}/ossutil${cmd_suffix}.new ${binTgtDir}/ossutil${cmd_suffix}
+    chmod a=x ${binTgtDir}/ossutil
+    chmod a=x ${binTgtDir}/ossutil${cmd_suffix}
     ;;
   *)
     echo 'OS not supported'
     exit 2
-    ;;
 esac
 
+
 #update version variable post install
-version=$(ossutil --version 2>/dev/null | head -n 1 || true)
+version=$(ossutil --version 2>>errors | head -n 1)
 
 printf "\n${version} has successfully installed."
 printf '\nNow run "ossutil config" for setup. Check https://help.aliyun.com/document_detail/50452.html for more details.\n\n'
