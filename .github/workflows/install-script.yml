@@ -49,11 +49,20 @@ jobs:
             echo "ALIAS_NAME=ossutil${suffix}" >> "$GITHUB_ENV"
           fi
 
-      - name: Fresh install via install.sh
+      - name: Published install.sh matches the repository copy
         run: |
           set -eu
+          curl -fsS -o published-install.sh https://gosspublic.alicdn.com/ossutil/install.sh
+          curl -fsS -o published-install-test.sh https://gosspublic.alicdn.com/ossutil/install-test.sh
+          diff published-install.sh scripts/install.sh
+          diff published-install-test.sh scripts/install-test.sh
+
+      - name: Fresh install via the published install.sh
+        run: |
+          set -eu
+          set -o pipefail
           sudo rm -f "$BIN_DIR/ossutil" "$BIN_DIR/$ALIAS_NAME"
-          sudo bash scripts/install.sh
+          sudo -v ; curl https://gosspublic.alicdn.com/ossutil/install.sh | sudo bash
           test -x "$BIN_DIR/ossutil"
           test -x "$BIN_DIR/$ALIAS_NAME"
           ossutil --version
@@ -70,7 +79,7 @@ jobs:
       - name: Second run reports up to date
         run: |
           set +e
-          sudo bash scripts/install.sh > second.log 2>&1
+          sudo -v ; curl https://gosspublic.alicdn.com/ossutil/install.sh | sudo bash > second.log 2>&1
           rc=$?
           set -e
           cat second.log
@@ -79,11 +88,12 @@ jobs:
             exit 1
           fi
 
-      - name: Fresh install via install-test.sh
+      - name: Fresh install via the published install-test.sh
         run: |
           set -eu
+          set -o pipefail
           sudo rm -f "$BIN_DIR/ossutil" "$BIN_DIR/$ALIAS_NAME"
-          sudo bash scripts/install-test.sh
+          sudo -v ; curl https://gosspublic.alicdn.com/ossutil/install-test.sh | sudo bash
           test -x "$BIN_DIR/ossutil"
           test -x "$BIN_DIR/$ALIAS_NAME"
           ossutil --version
@@ -100,7 +110,7 @@ jobs:
       - name: Second run of install-test.sh reports up to date
         run: |
           set +e
-          sudo bash scripts/install-test.sh > second-test.log 2>&1
+          sudo -v ; curl https://gosspublic.alicdn.com/ossutil/install-test.sh | sudo bash > second-test.log 2>&1
           rc=$?
           set -e
           cat second-test.log
@@ -108,14 +118,6 @@ jobs:
             echo "expected exit 3 on second run, got $rc"
             exit 1
           fi
-
-      - name: Documented curl pipe form
-        run: |
-          set -eu
-          sudo rm -f "$BIN_DIR/ossutil" "$BIN_DIR/$ALIAS_NAME"
-          cat scripts/install.sh | sudo bash
-          test -x "$BIN_DIR/ossutil"
-          ossutil --version
 
   install-32bit:
     runs-on: ubuntu-latest
@@ -127,12 +129,10 @@ jobs:
             image: i386/debian:stable-slim
             arch_pattern: 'i?86'
             alias: ossutil32
-            net: bridge
           - platform: linux/arm/v7
             image: arm32v7/debian:stable-slim
             arch_pattern: 'armv[678]l'
             alias: ossutil32
-            net: bridge
     steps:
       - uses: actions/checkout@v4
 
@@ -147,10 +147,8 @@ jobs:
           cat > ci-in-container.sh <<'EOS'
           set -eu
           echo "container uname: $(uname) $(uname -m)"
-          cat /etc/resolv.conf
-          getent hosts deb.debian.org || echo "getent failed"
           apt-get update -qq
-          apt-get install -y -qq --no-install-recommends curl unzip ca-certificates > /dev/null
+          apt-get install -y -qq --no-install-recommends curl unzip ca-certificates sudo > /dev/null
           case "$(uname -m)" in
             ARCH_PATTERN) ;;
             *) echo "unexpected arch: $(uname -m)"; exit 1 ;;
@@ -160,7 +158,7 @@ jobs:
             script=$1
             vfile=$2
             rm -f /usr/bin/ossutil "/usr/bin/$ALIAS_NAME"
-            bash "scripts/$script"
+            sudo -v ; curl "https://gosspublic.alicdn.com/ossutil/$script" | sudo bash
             test -x /usr/bin/ossutil
             test -x "/usr/bin/$ALIAS_NAME"
             expected=$(curl -fsS "https://gosspublic.alicdn.com/ossutil/$vfile")
@@ -169,7 +167,7 @@ jobs:
             echo "actual:   $actual"
             test "$actual" = "$expected"
             set +e
-            bash "scripts/$script" > second.log 2>&1
+            sudo -v ; curl "https://gosspublic.alicdn.com/ossutil/$script" | sudo bash > second.log 2>&1
             rc=$?
             set -e
             cat second.log
@@ -177,6 +175,6 @@ jobs:
           done
           EOS
           sed -i "s|ARCH_PATTERN|${{ matrix.arch_pattern }}|" ci-in-container.sh
-          docker run --rm --platform "${{ matrix.platform }}" --network "${{ matrix.net }}" \
+          docker run --rm --platform "${{ matrix.platform }}" \
             -e ALIAS_NAME -v "$PWD:/w" -w /w "${{ matrix.image }}" \
             bash ci-in-container.sh
