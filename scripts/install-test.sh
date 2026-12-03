@@ -16,6 +16,8 @@ version_url="${base_url}/version-test.txt"
 #when adding a tool to the list make sure to also add its corresponding command further in the script
 unzip_tools_list=('unzip' '7z' 'busybox')
 
+usage() { echo "Usage: sudo -v ; curl https://gosspublic.alicdn.com/ossutil/install-test.sh | sudo bash" 1>&2; exit 1; }
+
 #create tmp directory and move to it with macOS compatibility fallback
 tmp_dir=$(mktemp -d 2>/dev/null || mktemp -d -t 'ossutil-install.XXXXXXXXXX')
 trap 'rm -rf "$tmp_dir"' EXIT
